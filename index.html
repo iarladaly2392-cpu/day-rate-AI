@@ -1,0 +1,402 @@
+import React, { useState, useMemo } from 'react';
+import { Wrench, HardHat, ShieldCheck, Briefcase, Calculator, FileText, ArrowLeft, Receipt, BarChart3, RefreshCw } from 'lucide-react';
+import { ProjectData, CostItem, LaborItem, AIAnalysisResponse } from './types';
+import { CostInput } from './components/CostInput';
+import { LaborInput } from './components/LaborInput';
+import { DropZone } from './components/DropZone';
+import { SummaryChart } from './components/SummaryChart';
+import { InvoiceView } from './components/InvoiceView';
+import { ReportsView } from './components/ReportsView';
+
+const TOOLS_LIST = {
+  "Hand Tools": [
+    "Claw hammer", "Lump hammer", "Sledgehammer",
+    "Screwdriver set",
+    "Adjustable spanner", "Socket set",
+    "Pliers", "Cutters", "Locking pliers",
+    "Utility knife", "Chisel",
+    "Pry bar", "Crowbar",
+    "File", "Rasp",
+    "Hand saw",
+    "Block plane",
+    "Nail set",
+    "Trowel", "Hawk", "Jointing tool", "Mason’s hammer"
+  ],
+  "Power Tools": [
+    "Battery drill", "Impact driver",
+    "SDS hammer drill",
+    "Circular saw", "Reciprocating saw", "Jigsaw",
+    "Angle grinder", "Multi-tool",
+    "Nail gun (framing)", "Nail gun (brad)", "Nail gun (finish)",
+    "Mitre saw", "Planer", "Tile cutter"
+  ],
+  "Measuring & Layout": [
+    "Tape measure", "Spirit level", "Laser level",
+    "Square (speed, framing)", "Chalk line",
+    "Plumb bob", "Measuring wheel"
+  ],
+  "Site Setup": [
+    "Step ladder", "Extension ladder", "Hop-up platform",
+    "Sawhorse", "Work bench", "Trestle",
+    "Wheelbarrow", "Mixing tub", "Bucket"
+  ],
+  "Electrical": [
+    "Extension lead", "Power board / RCD",
+    "Temporary site lighting", "Battery charger", "Portable work light"
+  ],
+  "Safety Equipment": [
+    "Hard hat", "High-visibility vest", "Safety glasses",
+    "Ear protection", "Gloves", "Dust mask",
+    "First aid kit", "Fire extinguisher", "Barriers & cones",
+    "Safety signage", "Harness"
+  ],
+  "Fastening": [
+    "Screws / nails assortment", "Anchors & plugs",
+    "Tie wire", "Strap & ratchet", "Caulking gun"
+  ],
+  "Cleaning": [
+    "Broom", "Shovel", "Dustpan",
+    "Shop vac", "Rubbish bin", "Tarp"
+  ],
+  "Surveying": [
+    "Moisture meter", "Stud finder", "Voltage tester",
+    "Infrared thermometer", "Inspection mirror"
+  ],
+  "Small Mechanical": [
+    "Hand compactor", "Bottle jack", "Come-along",
+    "Chain block", "Hand winch"
+  ],
+  "Consumables": [
+    "Drill bits & blades", "Grinder discs",
+    "Sandpaper", "Sealants", "Tape"
+  ],
+  "Excluded Items (Charge Separately)": [
+    "Excavator", "Skid steer", "Loader",
+    "Scaffolding", "Crane", "Concrete pump",
+    "Compactor (powered)", "Welding machine",
+    "Generator (large)"
+  ]
+};
+
+const OVERHEADS_LIST = {
+  "Operational & Site": [
+    "Travel Expenses",
+    "Vehicles & Transport",
+    "Premises, Storage & Yard",
+    "Downtime & Utilization Loss"
+  ],
+  "Admin & Management": [
+    "Office & Admin Costs",
+    "IT & Communications",
+    "Management & Supervision",
+    "Labor-related Overheads"
+  ],
+  "Business & Compliance": [
+    "Regulatory & Licencing",
+    "Health, Safety & Compliance",
+    "Marketing & Business Development",
+    "Finance & Cash Flow Costs"
+  ]
+};
+
+const App: React.FC = () => {
+  const [view, setView] = useState<'dashboard' | 'upload' | 'invoice' | 'reports'>('dashboard');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [data, setData] = useState<ProjectData>({
+    labor: [],
+    overheads: [],
+    tools: [],
+    insurance: [],
+    profitMargin: 20,
+  });
+
+  // Calculate Daily Totals
+  const calculateDailyCost = (items: CostItem[]) => {
+    return items.reduce((sum, item) => {
+      let daily = 0;
+      if (item.frequency === 'daily') daily = item.amount;
+      if (item.frequency === 'weekly') daily = item.amount / 5;
+      if (item.frequency === 'monthly') daily = item.amount / 20; // 20 working days
+      return sum + daily;
+    }, 0);
+  };
+
+  const totals = useMemo(() => {
+    const laborDaily = data.labor.reduce((sum, item) => sum + (item.count * item.hoursPerDay * item.hourlyRate), 0);
+    const overheadsDaily = calculateDailyCost(data.overheads);
+    const toolsDaily = calculateDailyCost(data.tools);
+    const insuranceDaily = calculateDailyCost(data.insurance);
+
+    const subtotal = laborDaily + overheadsDaily + toolsDaily + insuranceDaily;
+    const profitAmount = subtotal * (data.profitMargin / 100);
+    const totalDayRate = subtotal + profitAmount;
+
+    return {
+      labor: laborDaily,
+      overheads: overheadsDaily,
+      tools: toolsDaily,
+      insurance: insuranceDaily,
+      subtotal,
+      profitAmount,
+      totalDayRate
+    };
+  }, [data]);
+
+  const updateSection = (section: keyof ProjectData, items: any) => {
+    setData(prev => ({ ...prev, [section]: items }));
+  };
+
+  const handleAIUpload = (newData: Partial<ProjectData>) => {
+    setData(prev => ({
+      ...prev,
+      ...newData,
+      // Keep existing profit margin unless specifically changed
+    }));
+    setView('dashboard');
+  };
+
+  const handleN8nSync = async () => {
+    // Configuration from provided MCP settings
+    const N8N_HOST = "https://iarlan8n.app.n8n.cloud";
+    // We assume the webhook endpoint matches the intent of fetching day rates
+    // Ensure your N8N workflow has a Webhook node listening on GET at /webhook/day-rates
+    const WEBHOOK_URL = `${N8N_HOST}/webhook/day-rates`;
+    
+    // Auth token from the MCP configuration
+    const AUTH_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkMjE2NDdhNC1hZjhhLTQwOWUtYTIxNy04YTg4MTM3MzU5MzUiLCJpc3MiOiJuOG4iLCJhdWQiOiJtY3Atc2VydmVyLWFwaSIsImp0aSI6ImUwMTk2YTMwLTJjZDEtNGNkYi1hY2YwLTA0MWUwNzQ3NzUwYyIsImlhdCI6MTc2NTQyMzA4M30.TYXaWqmUJKIpMGgF2IG0fxO-knjA_29L1e5GAzz37Vw";
+
+    setIsSyncing(true);
+    try {
+      const response = await fetch(WEBHOOK_URL, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${AUTH_TOKEN}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      
+      if (!response.ok) {
+        throw new Error(`Server responded with ${response.status}`);
+      }
+      
+      const result = await response.json() as AIAnalysisResponse;
+
+      // Process and ID the data similar to DropZone logic
+      const newLabor = result.labor?.map(l => ({ ...l, id: crypto.randomUUID() })) || [];
+      const newOverheads = result.overheads?.map(o => ({ ...o, id: crypto.randomUUID() })) || [];
+      const newTools = result.tools?.map(t => ({ ...t, id: crypto.randomUUID() })) || [];
+      
+      const newInsurance = result.insuranceEstimate ? [{
+        id: crypto.randomUUID(),
+        name: 'Estimated Insurance',
+        amount: result.insuranceEstimate,
+        frequency: 'monthly' as const
+      }] : [];
+
+      handleAIUpload({
+        labor: newLabor,
+        overheads: newOverheads,
+        tools: newTools,
+        insurance: newInsurance.length > 0 ? newInsurance : data.insurance
+      });
+
+    } catch (error) {
+      console.error("Failed to sync with n8n:", error);
+      alert("Failed to retrieve data from n8n. Please ensure the N8N workflow is active and the Webhook URL is correct.");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const chartData = [
+    { name: 'Labor', value: totals.labor, color: '#f97316' }, // Orange-500
+    { name: 'Tools', value: totals.tools, color: '#3b82f6' }, // Blue-500
+    { name: 'Overheads', value: totals.overheads, color: '#64748b' }, // Slate-500
+    { name: 'Insurance', value: totals.insurance, color: '#10b981' }, // Emerald-500
+    { name: 'Profit', value: totals.profitAmount, color: '#8b5cf6' }, // Violet-500
+  ];
+
+  return (
+    <div className="min-h-screen bg-gray-50 pb-20">
+      {/* Header */}
+      <header className="bg-slate-900 text-white pt-8 pb-20 px-4 sm:px-6 lg:px-8 shadow-xl print:hidden">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-6">
+          <div className="flex items-center gap-4">
+            <div className="bg-blue-600 p-3 rounded-xl shadow-lg shadow-blue-900/50">
+              <Calculator className="w-8 h-8 text-white" />
+            </div>
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight">BuildRate AI</h1>
+              <p className="text-slate-400 mt-1">Smart Day Rate Calculator & Estimator</p>
+            </div>
+          </div>
+          
+          {view === 'dashboard' ? (
+            <div className="flex flex-wrap gap-3 justify-center sm:justify-end">
+              <button
+                onClick={handleN8nSync}
+                disabled={isSyncing}
+                className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-3 rounded-lg font-semibold transition-all shadow-lg shadow-emerald-900/20 active:scale-95 disabled:opacity-70 disabled:cursor-not-allowed"
+              >
+                <RefreshCw size={20} className={isSyncing ? "animate-spin" : ""} />
+                {isSyncing ? 'Syncing...' : 'Update Day Rate'}
+              </button>
+              <button
+                onClick={() => setView('upload')}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-6 py-3 rounded-lg font-semibold transition-all shadow-lg shadow-blue-900/20 active:scale-95"
+              >
+                <FileText size={20} />
+                Drop PDF
+              </button>
+            </div>
+          ) : view === 'upload' ? (
+            <button
+              onClick={() => setView('dashboard')}
+              className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white px-6 py-3 rounded-lg font-medium transition-all active:scale-95 border border-slate-700"
+            >
+              <ArrowLeft size={20} />
+              Back to Dashboard
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-10 print:mt-0 print:max-w-full print:px-0">
+        
+        {view === 'upload' ? (
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-100 p-8 sm:p-12 animate-fadeIn max-w-3xl mx-auto mt-4">
+             <div className="text-center mb-8">
+               <div className="bg-blue-50 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4 text-blue-600">
+                 <FileText size={32} />
+               </div>
+               <h2 className="text-2xl font-bold text-gray-900">Upload Project Document</h2>
+               <p className="text-gray-500 mt-2">Upload your construction brief or PDF estimate to automatically extract costs.</p>
+             </div>
+             
+             <DropZone onDataReceived={handleAIUpload} />
+             
+             <div className="mt-8 text-center">
+               <button 
+                 onClick={() => setView('dashboard')}
+                 className="text-gray-500 hover:text-gray-800 font-medium flex items-center justify-center gap-2 mx-auto transition-colors"
+               >
+                 <ArrowLeft size={16} /> Cancel and go back
+               </button>
+             </div>
+          </div>
+        ) : view === 'invoice' ? (
+          <InvoiceView 
+            data={data} 
+            onBack={() => setView('dashboard')} 
+          />
+        ) : view === 'reports' ? (
+          <ReportsView
+            data={data}
+            onBack={() => setView('dashboard')}
+          />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            {/* Left Column: Inputs */}
+            <div className="lg:col-span-2 space-y-6">
+              
+              <LaborInput 
+                items={data.labor} 
+                onUpdate={(items) => updateSection('labor', items)} 
+              />
+
+              <CostInput
+                title="Tools & Equipment"
+                icon={<Wrench size={24} />}
+                items={data.tools}
+                onUpdate={(items) => updateSection('tools', items)}
+                colorClass="bg-blue-100"
+                groupedOptions={TOOLS_LIST}
+              />
+
+              <CostInput
+                title="Overheads"
+                icon={<Briefcase size={24} />}
+                items={data.overheads}
+                onUpdate={(items) => updateSection('overheads', items)}
+                colorClass="bg-slate-100"
+                groupedOptions={OVERHEADS_LIST}
+              />
+
+              <CostInput
+                title="Insurance"
+                icon={<ShieldCheck size={24} />}
+                items={data.insurance}
+                onUpdate={(items) => updateSection('insurance', items)}
+                colorClass="bg-emerald-100"
+              />
+
+            </div>
+
+            {/* Right Column: Sticky Summary */}
+            <div className="lg:col-span-1">
+              <div className="sticky top-8 bg-white rounded-2xl shadow-xl shadow-slate-200/50 border border-slate-100 overflow-hidden">
+                <div className="bg-slate-900 px-6 py-5 text-white flex justify-between items-center">
+                  <h2 className="text-lg font-bold">Total Estimate</h2>
+                  <span className="text-xs font-medium bg-slate-800 px-2 py-1 rounded text-slate-300">Daily Rate</span>
+                </div>
+                
+                <div className="p-6">
+                  <div className="mb-6 flex justify-center">
+                    <div className="text-center">
+                      <span className="text-4xl font-extrabold text-slate-900">${totals.totalDayRate.toFixed(2)}</span>
+                      <p className="text-sm text-slate-500 mt-1 font-medium">Total Charge per Day</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 mb-8 border-b border-slate-100 pb-6">
+                    <div className="flex justify-between text-sm text-slate-600">
+                      <span>Subtotal Costs</span>
+                      <span className="font-semibold">${totals.subtotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-sm text-slate-600">
+                      <div className="flex items-center gap-2">
+                        <span>Profit Margin</span>
+                        <div className="relative w-16">
+                          <input 
+                              type="number" 
+                              className="w-full text-center bg-slate-100 rounded border-none text-xs py-1 focus:ring-2 focus:ring-blue-500"
+                              value={data.profitMargin}
+                              onChange={(e) => setData(p => ({...p, profitMargin: parseFloat(e.target.value) || 0}))}
+                          />
+                          <span className="absolute right-1 top-1 text-xs text-slate-400">%</span>
+                        </div>
+                      </div>
+                      <span className="font-semibold text-violet-600">+ ${totals.profitAmount.toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                  <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">Cost Breakdown</h3>
+                  <SummaryChart data={chartData} />
+
+                  <div className="grid grid-cols-2 gap-3 mt-6">
+                    <button 
+                      onClick={() => setView('reports')}
+                      className="bg-white hover:bg-gray-50 text-slate-700 font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all active:scale-95 border border-slate-200 shadow-sm"
+                    >
+                      <BarChart3 size={18} />
+                      Reports
+                    </button>
+                    <button 
+                      onClick={() => setView('invoice')}
+                      className="bg-slate-900 hover:bg-slate-800 text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all active:scale-95 shadow-lg shadow-slate-900/10"
+                    >
+                      <Receipt size={18} />
+                      Invoice
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
+
+export default App;
